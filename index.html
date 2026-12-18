@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>Lightstick no ritmo</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0b0b0f; color: #eee; }
+  main { max-width: 480px; margin: 0 auto; padding: 20px 18px 40px; }
+  h1 { font-size: 1.35rem; margin: 4px 0 4px; }
+  p.sub { margin: 0 0 18px; color: #aaa; font-size: .95rem; }
+  #orb { width: 170px; height: 170px; border-radius: 50%; margin: 10px auto 18px; background: #111; box-shadow: 0 0 60px #000; transition: background 40ms linear, box-shadow 40ms linear; border: 2px solid #222; }
+  button { display: block; width: 100%; font-size: 1.1rem; padding: 16px; border-radius: 14px; border: 0; margin: 10px 0; background: #6d28d9; color: #fff; font-weight: 600; }
+  button.sec { background: #27272a; }
+  button:disabled { opacity: .45; }
+  .row { display: flex; justify-content: space-between; font-size: .95rem; padding: 6px 0; border-bottom: 1px solid #1f1f23; }
+  .row span:last-child { color: #c4b5fd; font-variant-numeric: tabular-nums; }
+  label { display: block; margin-top: 16px; font-size: .95rem; }
+  input[type=range] { width: 100%; margin-top: 6px; }
+  .meter { height: 10px; background: #1f1f23; border-radius: 5px; overflow: hidden; margin-top: 6px; }
+  .meter div { height: 100%; width: 0; background: #22c55e; transition: width 80ms; }
+  #msg { margin: 12px 0; padding: 12px; border-radius: 10px; background: #18181b; font-size: .95rem; line-height: 1.4; }
+  #msg.err { background: #450a0a; color: #fecaca; }
+  details { margin-top: 22px; color: #bbb; font-size: .92rem; line-height: 1.45; }
+  pre { white-space: pre-wrap; font-size: .75rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lightstick do EXO no ritmo</h1>
+  <p class="sub">Efeito 08: brilho e cor acompanham a música (verso, refrão, batidas e drops).</p>
+
+  <div id="orb"></div>
+
+  <button id="bConn">1. Conectar o lightstick</button>
+  <button id="bMic" class="sec">2. Ligar o microfone</button>
+  <div id="msg">Ligue o lightstick e feche o app oficial dele (ele só aceita uma conexão por vez). Depois toque em <b>1</b>.</div>
+
+  <div class="row"><span>Lightstick</span><span id="sConn">desconectado</span></div>
+  <div class="row"><span>Ritmo</span><span id="sBpm">-</span></div>
+  <div class="row"><span>Parte da música</span><span id="sSec">-</span></div>
+  <div class="row"><span>Drops</span><span id="sDrops">0</span></div>
+  <div class="row"><span>Comandos/s · Bluetooth</span><span id="sRate">-</span></div>
+
+  <label>Nível do microfone
+    <div class="meter"><div id="mLvl"></div></div>
+  </label>
+  <label>Ignorar barulho abaixo de: <b id="vGate"></b>
+    <input id="gate" type="range" min="0" max="100" value="25">
+  </label>
+  <label>Ajuste de tempo da batida: <b id="vLag"></b>
+    <input id="lag" type="range" min="-150" max="250" value="60" step="5">
+  </label>
+
+  <details>
+    <summary>Dicas</summary>
+    <p>• A música precisa tocar no <b>alto-falante</b> (do celular ou de uma caixa de som perto). Com fone de ouvido o microfone não escuta.</p>
+    <p>• Deixe esta tela aberta e ligada. Se trocar de app, o Android pode pausar a página.</p>
+    <p>• Se a luz piscar antes da batida, diminua o "ajuste de tempo"; se piscar depois, aumente.</p>
+    <p>• Se a luz reagir a conversa ou barulho sem música, aumente "ignorar barulho".</p>
+    <p>• Leva uns 5-8 segundos pra pegar o ritmo de cada música.</p>
+  </details>
+  <pre id="out"></pre>
+</main>
+
+<script>
+"use strict";
+// ======================= analise (mesma logica do programa do PC) =======================
+
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; (j & bit) !== 0; bit >>= 1) j ^= bit; j ^= bit;
+    if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang), half = len >> 1;
+    for (let i = 0; i < n; i += len) { let cr = 1, ci = 0;
+      for (let k = 0; k < half; k++) {
+        const a = i + k, b = a + half;
+        const xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+        const ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr; } }
+  }
+}
+
+// fluxo espectral a cada 5 ms + energia de grave/medio/agudo
+class Flux {
+  constructor(rate) {
+    this.NF = 2048; const NF = this.NF;
+    this.hop = Math.floor(rate / 200); this.Hop = this.hop / rate;
+    this.win = new Float64Array(NF); for (let i = 0; i < NF; i++) this.win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / NF);
+    this.re = new Float64Array(NF); this.im = new Float64Array(NF);
+    this.prev = new Float64Array(NF / 2); this.mag = new Float64Array(NF / 2);
+    this.ring = new Float32Array(NF); this.pos = 0; this.sinceHop = 0; this.count = 0;
+    this.kLo = Math.max(1, Math.floor(30.0 * NF / rate)); this.kHi = Math.min(NF / 2 - 2, Math.floor(10000.0 * NF / rate));
+    this.kB1 = Math.floor(150.0 * NF / rate); this.kB2 = Math.floor(2000.0 * NF / rate);
+    this.Lo = 0; this.Mid = 0; this.Hi = 0; this.value = 0;
+  }
+  push(x) {
+    const NF = this.NF;
+    this.ring[this.pos] = x; this.pos = (this.pos + 1) % NF; this.count++;
+    if (++this.sinceHop < this.hop || this.count < NF) return false;
+    this.sinceHop = 0;
+    const re = this.re, im = this.im, ring = this.ring, win = this.win, pos = this.pos;
+    for (let i = 0; i < NF; i++) { re[i] = ring[(pos + i) % NF] * win[i]; im[i] = 0; }
+    fft(re, im);
+    let s = 0, lo = 0, mid = 0, hi = 0; const prev = this.prev, mag = this.mag;
+    for (let k = this.kLo; k <= this.kHi; k++) {
+      const pw = re[k] * re[k] + im[k] * im[k];
+      if (k < this.kB1) lo += pw; else if (k < this.kB2) mid += pw; else hi += pw;
+      mag[k] = Math.log(1 + 100 * Math.sqrt(pw));
+      const pm = Math.max(prev[k], prev[k - 1], prev[k + 1]);
+      s += Math.max(0, mag[k] - pm);
+    }
+    this.prev = mag; this.mag = prev;
+    this.Lo = lo; this.Mid = mid; this.Hi = hi; this.value = s;
+    return true;
+  }
+}
+
+// acha o BPM e onde cai a batida, e preve a proxima
+class Tracker {
+  constructor(hop) { this.N = 1600; this.hop = hop; this.buf = new Float64Array(this.N); this.n = 0; this.lastT = 0;
+    this.Period = 0; this.NextBeat = 0; this.Locked = false; this.Confidence = 0; this.candP = 0; this.candHits = 0; this.lockedCount = 0; }
+  add(v, t) { this.buf[this.n % this.N] = v; this.n++; this.lastT = t; }
+  update() {
+    const N = this.N, hop = this.hop, avail = Math.min(this.n, N); if (avail < 600) return;
+    const o = new Float64Array(avail);
+    for (let i = 0; i < avail; i++) o[i] = this.buf[(this.n - avail + i) % N];
+    const mw = Math.floor(0.25 / hop), o2 = new Float64Array(avail); let acc = 0;
+    for (let i = 0; i < avail; i++) { acc += o[i]; if (i >= mw) acc -= o[i - mw]; const m = acc / Math.min(i + 1, mw); o2[i] = Math.max(0, o[i] - m); }
+    const lo = Math.round(60.0 / 180 / hop), hi = Math.round(60.0 / 90 / hop);
+    const ac = new Float64Array(2 * hi + 3);
+    for (let L = lo - 1; L <= 2 * hi + 2 && L < avail / 2; L++) { let s = 0; for (let i = L; i < avail; i++) s += o2[i] * o2[i - L]; ac[L] = s / (avail - L); }
+    let best = 0, sum = 0, bL = 0;
+    for (let L = lo; L <= hi; L++) {
+      const s = ac[L] + 0.5 * (2 * L + 1 < ac.length ? Math.max(ac[2 * L], ac[2 * L - 1], ac[2 * L + 1]) : 0);
+      sum += s; if (s > best) { best = s; bL = L; }
+    }
+    const mean = sum / (hi - lo + 1);
+    this.Confidence = mean > 0 ? best / mean : 0;
+    if (bL === 0 || this.Confidence < 1.25) { if (--this.lockedCount < -8) this.Locked = false; return; }
+    const y0 = ac[bL - 1], y1 = ac[bL], y2 = ac[bL + 1], den = y0 - 2 * y1 + y2;
+    let d = den !== 0 ? 0.5 * (y0 - y2) / den : 0; if (Math.abs(d) > 1) d = 0;
+    const newP = (bL + d) * hop;
+    if (this.Period === 0) this.Period = newP;
+    else if (Math.abs(newP - this.Period) / this.Period < 0.04) this.Period = this.Period * 0.8 + newP * 0.2;
+    else {
+      if (this.candP > 0 && Math.abs(newP - this.candP) / this.candP < 0.04) this.candHits++; else { this.candP = newP; this.candHits = 1; }
+      if (this.candHits >= 20) { this.Period = newP; this.candHits = 0; this.Locked = false; }
+      else return;
+    }
+    const P = this.Period, Lp = Math.round(P / hop); let bS = -1, bPh = 0;
+    for (let ph = 0; ph < Lp; ph++) {
+      let s = 0;
+      for (let k = 0; ; k++) { const idx = avail - 1 - ph - Math.round(k * P / hop); if (idx < 1 || k * P > 4) break; s += o2[idx] + 0.5 * (o2[idx - 1] + (idx + 1 < avail ? o2[idx + 1] : 0)); }
+      if (s > bS) { bS = s; bPh = ph; }
+    }
+    let beatT = this.lastT - bPh * hop;
+    while (beatT < this.lastT) beatT += P;
+    if (!this.Locked || this.NextBeat === 0) { this.NextBeat = beatT; this.Locked = true; this.lockedCount = 0; }
+    else {
+      let err = beatT - this.NextBeat; while (err > P / 2) err -= P; while (err < -P / 2) err += P;
+      this.NextBeat += err * 0.25;
+    }
+    if (this.lockedCount < 8) this.lockedCount++;
+  }
+}
+
+// efeito 08 "acompanha a musica"
+const Db = p => 10 * Math.log10(p + 1e-12);
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+class Feel {
+  constructor(hop) {
+    this.hop = hop; this.Bass = 0; this.Mid = 0; this.High = 0; this.Section = 0; this.Accent = 0; this.Drop = 0; this.Hue = 0.66; this.Drops = 0;
+    this.envDb = [-120, -120, -120]; this.peakDb = [-200, -200, -200]; this.relTau = [0.18, 0.12, 0.08];
+    this.pShort = 0; this.pSec = 0; this.pLong = 0; this.pRef = 0; this.secPeak = -200; this.fluxMean = 0; this.sinceDrop = 0; this.quiet = 0; this.sinceStart = 0;
+    this.started = false; this.pal = 0; this.PalShift = [0, -0.15, 0.09];
+    this.kc = {};
+  }
+  K(tau) { let k = this.kc[tau]; if (k === undefined) k = this.kc[tau] = 1 - Math.exp(-this.hop / tau); return k; }
+  add(lo, mid, hi, flux) {
+    const pw = [lo, mid, hi], outv = [0, 0, 0], hop = this.hop;
+    const total = lo + mid + hi, tdb = Db(total);
+    if (!this.started) {
+      if (tdb < -90) return;
+      this.started = true; this.pShort = this.pSec = this.pLong = this.pRef = total; this.secPeak = tdb + 6; this.Section = 0.5; this.sinceDrop = 0; this.sinceStart = 0; this.quiet = 0;
+      for (let b = 0; b < 3; b++) this.peakDb[b] = Db(pw[b]) + 3;
+    }
+    this.sinceStart += hop;
+    const silent = tdb < this.secPeak - 40;
+    this.quiet = silent ? this.quiet + hop : 0;
+    if (this.quiet > 3) { this.started = false; return; }
+    for (let b = 0; b < 3; b++) {
+      const d = Db(pw[b]);
+      this.envDb[b] += (d > this.envDb[b] ? this.K(0.010) : this.K(this.relTau[b])) * (d - this.envDb[b]);
+      if (this.envDb[b] > this.peakDb[b]) this.peakDb[b] = this.envDb[b]; else if (!silent) this.peakDb[b] -= 0.3 * hop;
+      outv[b] = clamp01((this.envDb[b] - (this.peakDb[b] - 22)) / 22);
+    }
+    this.Bass = outv[0]; this.Mid = outv[1]; this.High = outv[2];
+    this.pShort += this.K(0.35) * (total - this.pShort);
+    this.pSec += this.K(2.5) * (total - this.pSec);
+    this.pLong += this.K(7.0) * (total - this.pLong);
+    this.pRef += this.K(15.0) * (total - this.pRef);
+    const sdb = Db(this.pSec);
+    if (this.sinceStart < 4) { this.pRef = this.pSec; this.pLong = this.pSec; this.secPeak = Math.max(this.secPeak, sdb + 6); }
+    if (sdb > this.secPeak) this.secPeak = sdb; else if (!silent) this.secPeak -= 0.12 * hop;
+    const secT = 0.5 * clamp01((sdb - (this.secPeak - 9)) / 9) + 0.5 * clamp01(0.6 + (sdb - Db(this.pRef)) / 7);
+    this.Section += this.K(0.6) * (secT - this.Section);
+    this.sinceDrop += hop;
+    if (Db(this.pShort) - Db(this.pLong) > 5.0 && this.sinceDrop > 6 && !silent) {
+      this.Drop = 1; this.sinceDrop = 0; this.Drops++; this.pal = (this.pal + 1) % this.PalShift.length;
+    }
+    this.Drop *= Math.exp(-hop / 1.2);
+    this.fluxMean += this.K(1.5) * (flux - this.fluxMean);
+    const acc = clamp01((flux / (this.fluxMean + 1e-9) - 1.4) / 2.2);
+    this.Accent = Math.max(this.Accent * Math.exp(-hop / 0.13), acc);
+    const target = 0.64 + 0.36 * this.Section + this.PalShift[this.pal];
+    this.Hue += this.K(2.0) * (target - this.Hue);
+  }
+  color(locked, ph, beat, period) {
+    const S = clamp01((this.Section - 0.3) / 0.45);
+    const pulse = locked && period > 0 ? Math.exp(-ph * period / 0.10) * (0.3 + 0.7 * S) * (0.4 + 0.6 * this.Bass) : 0;
+    const hit = Math.max(pulse, this.Accent * (0.45 + 0.55 * S));
+    const body = 0.55 * this.Bass + 0.25 * this.Mid + 0.20 * this.High;
+    const floor = 0.02 + 0.12 * S * S, span = 0.12 + 0.40 * S;
+    let v = floor + span * Math.pow(body, 2.2) + hit * (0.12 + 0.60 * S);
+    if (v > 0.8) v = 0.8 + 0.2 * Math.tanh((v - 0.8) / 0.2);
+    v = clamp01(Math.max(v, this.Drop));
+    const h = this.Hue + (locked ? 0.035 * S * ((beat % 2) * 2 - 1) : 0);
+    const highFrac = this.High / (this.Bass + this.Mid + this.High + 1e-9);
+    let sat = 1 - 0.8 * hit * highFrac * S;
+    sat = Math.min(sat, 1 - 0.9 * this.Drop * this.Drop);
+    const V = 0.025 + 0.975 * Math.pow(v, 2.1);
+    const c = hsv(h, clamp01(sat), V); c.v = v; return c;
+  }
+}
+function hsv(h, s, v) {
+  h = ((h % 1) + 1) % 1 * 6; const i = Math.floor(h), f = h - i;
+  const p = 1 - s, q = 1 - s * f, t = 1 - s * (1 - f); let r, g, b;
+  switch (i) { case 0: r = 1; g = t; b = p; break; case 1: r = q; g = 1; b = p; break; case 2: r = p; g = 1; b = t; break;
+    case 3: r = p; g = q; b = 1; break; case 4: r = t; g = p; b = 1; break; default: r = 1; g = p; b = q; }
+  return [Math.floor(r * 255 * v + 0.5), Math.floor(g * 255 * v + 0.5), Math.floor(b * 255 * v + 0.5)];
+}
+
+// ======================= estado ao vivo =======================
+const CHAR_UUID = "8ec91002-f315-4f60-9fb8-838830daea50";
+const SERVICE_GUESSES = ["8ec91001-f315-4f60-9fb8-838830daea50", "8ec91000-f315-4f60-9fb8-838830daea50",
+  "8ec90001-f315-4f60-9fb8-838830daea50", "8ec90000-f315-4f60-9fb8-838830daea50"];
+const $ = id => document.getElementById(id);
+const now = () => performance.now() / 1000;
+let ch = null, dev = null, rtt = 0.05, sends = 0;
+let fl = null, trk = null, feel = null, rate = 48000;
+let loud = 0, silent = true, lastPacket = 0, lastUpd = 0, micLvl = 0;
+let extra = 0.06, gate = 0.0015, beatCount = 0, lastBeatStart = -10;
+let current = [0, 0, 0];
+const DETECT_LAG = 0.026;
+
+function msg(t, err) { const m = $("msg"); m.innerHTML = t; m.className = err ? "err" : ""; }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+function readSliders() {
+  const g = +$("gate").value; gate = g === 0 ? 0 : 0.0002 * Math.pow(10, g / 40);   // 0 .. ~0.02 (escala log)
+  $("vGate").textContent = g === 0 ? "nada" : g + "%";
+  extra = +$("lag").value / 1000; $("vLag").textContent = (+$("lag").value) + " ms";
+  try { localStorage.setItem("lsGate", $("gate").value); localStorage.setItem("lsLag", $("lag").value); } catch (e) {}
+}
+try { if (localStorage.getItem("lsGate") !== null) $("gate").value = localStorage.getItem("lsGate"); if (localStorage.getItem("lsLag") !== null) $("lag").value = localStorage.getItem("lsLag"); } catch (e) {}
+$("gate").oninput = readSliders; $("lag").oninput = readSliders; readSliders();
+
+// cor desejada agora (para o instante em que o comando chega no lightstick)
+function wantedColor() {
+  if (!feel) return [0, 0, 0];
+  if (silent) return [8, 8, 8];
+  const p = trk.Period, locked = trk.Locked && p > 0; let ph = 0;
+  if (locked) {
+    const t = now() + rtt / 2 + DETECT_LAG + extra, k = Math.floor((t - trk.NextBeat) / p), bs = trk.NextBeat + k * p; ph = (t - bs) / p;
+    if (bs - lastBeatStart > p * 0.5) { beatCount++; lastBeatStart = bs; }
+  }
+  return feel.color(locked, ph, beatCount, p);
+}
+
+async function senderLoop() {
+  let last = [-1, -1, -1];
+  while (ch) {
+    const c = wantedColor();
+    const diff = Math.abs(c[0] - last[0]) + Math.abs(c[1] - last[1]) + Math.abs(c[2] - last[2]);
+    if (diff > 5) {
+      const t0 = now();
+      try {
+        await ch.writeValueWithResponse(new Uint8Array([1, 0, 0, c[0], c[1], c[2], 0, 0]));
+        rtt = rtt * 0.9 + (now() - t0) * 0.1; sends++; last = c;
+      } catch (e) { if (!dev || !dev.gatt.connected) break; await sleep(200); }
+    } else await sleep(4);
+  }
+}
+
+// orbe na tela mostra a mesma cor (mesmo sem lightstick, pra testar)
+function drawLoop() {
+  const c = wantedColor();
+  $("orb").style.background = `rgb(${c[0]},${c[1]},${c[2]})`;
+  $("orb").style.boxShadow = `0 0 ${20 + 70 * Math.max(c[0], c[1], c[2]) / 255}px rgb(${c[0]},${c[1]},${c[2]})`;
+  requestAnimationFrame(drawLoop);
+}
+requestAnimationFrame(drawLoop);
+
+setInterval(() => {
+  $("sBpm").textContent = trk && trk.Period > 0 ? (60 / trk.Period).toFixed(0) + " BPM " + (trk.Locked ? "(no ritmo)" : "(procurando)") : (feel ? "procurando..." : "-");
+  $("sSec").textContent = !feel ? "-" : silent ? "silêncio" : Math.round(feel.Section * 100) + "% " + (feel.Section < 0.45 ? "(calma)" : feel.Section > 0.7 ? "(forte)" : "");
+  $("sDrops").textContent = feel ? feel.Drops : 0;
+  $("sRate").textContent = ch ? sends + "/s · " + Math.round(rtt * 1000) + " ms" : "-";
+  sends = 0;
+}, 1000);
+setInterval(() => { $("mLvl").style.width = Math.min(100, micLvl * 400) + "%"; $("mLvl").style.background = silent ? "#71717a" : "#22c55e"; }, 100);
+
+// ---------- Bluetooth ----------
+$("bConn").onclick = async () => {
+  if (!navigator.bluetooth) { msg("Este navegador não tem Bluetooth para páginas. No Android, abra este link no <b>Chrome</b> (com o Bluetooth e a Localização ligados).", true); return; }
+  try {
+    msg("Escolha <b>EXO_FANLIGHT</b> na lista...");
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: "EXO" }], optionalServices: SERVICE_GUESSES });
+    dev.addEventListener("gattserverdisconnected", () => { ch = null; $("sConn").textContent = "desconectado"; $("bConn").disabled = false; msg("O lightstick desconectou. Toque em 1 de novo.", true); });
+    $("sConn").textContent = "conectando...";
+    let server = null;
+    for (let i = 0; i < 3 && !server; i++) { try { server = await dev.gatt.connect(); } catch (e) { await sleep(800); } }
+    if (!server) throw new Error("não consegui conectar");
+    ch = null;
+    const services = await server.getPrimaryServices();
+    for (const s of services) { try { ch = await s.getCharacteristic(CHAR_UUID); break; } catch (e) {} }
+    if (!ch) throw new Error("conectei, mas não achei o controle de cor (serviços vistos: " + services.map(s => s.uuid).join(", ") + ")");
+    $("sConn").textContent = dev.name || "conectado"; $("bConn").disabled = true;
+    await ch.writeValueWithResponse(new Uint8Array([1, 0, 0, 40, 0, 80, 0, 0]));
+    msg(feel ? "Conectado! Pode tocar a música." : "Conectado! Agora toque em <b>2</b> pra ligar o microfone.");
+    senderLoop();
+  } catch (e) {
+    $("sConn").textContent = "desconectado";
+    if (e && e.name === "NotFoundError") msg("Nenhum lightstick escolhido. Confira se ele está ligado e se o app oficial e o PC estão desconectados dele.", true);
+    else msg("Erro no Bluetooth: " + (e && e.message ? e.message : e), true);
+  }
+};
+
+// ---------- microfone ----------
+const WORKLET = `class Tap extends AudioWorkletProcessor {
+  constructor() { super(); this.b = new Float32Array(512); this.n = 0; }
+  process(inputs) { const x = inputs[0] && inputs[0][0]; if (x) { for (let i = 0; i < x.length; i++) { this.b[this.n++] = x[i];
+      if (this.n === 512) { this.port.postMessage(this.b.slice(0)); this.n = 0; } } } return true; } }
+registerProcessor("tap", Tap);`;
+
+function feedSamples(xs, arrive) {
+  const n = xs.length;
+  for (let i = 0; i < n; i++) {
+    const x = xs[i];
+    loud = loud * 0.99995 + x * x * 0.00005;
+    if (fl.push(x)) { trk.add(fl.value, arrive - (n - i) / rate - 1024 / rate); feel.add(fl.Lo, fl.Mid, fl.Hi, fl.value); }
+  }
+}
+
+let wakeLock = null;
+async function keepAwake() { try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {} }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && feel) keepAwake(); });
+
+$("bMic").onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive" });
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" })));
+    rate = ctx.sampleRate;
+    fl = new Flux(rate); trk = new Tracker(fl.Hop); feel = new Feel(fl.Hop);
+    const src = ctx.createMediaStreamSource(stream), tap = new AudioWorkletNode(ctx, "tap");
+    const mute = ctx.createGain(); mute.gain.value = 0;
+    src.connect(tap); tap.connect(mute); mute.connect(ctx.destination);
+    tap.port.onmessage = ev => {
+      const t = now(); lastPacket = t;
+      feedSamples(ev.data, t);
+      micLvl = Math.sqrt(loud);
+      silent = micLvl < gate;
+      if (t - lastUpd >= 0.25) { lastUpd = t; trk.update(); }
+    };
+    if (ctx.state !== "running") await ctx.resume();
+    $("bMic").disabled = true; $("bMic").textContent = "Microfone ligado";
+    keepAwake();
+    msg(ch ? "Tudo pronto! Toque a música no alto-falante." : "Microfone ligado. A bolinha acima já mostra o efeito; toque em <b>1</b> pra conectar o lightstick.");
+  } catch (e) { msg("Não consegui ligar o microfone: " + (e && e.message ? e.message : e) + ". Permita o microfone para este site.", true); }
+};
+
+// ---------- teste offline: index.html?teste=musica.raw (int32 taxa + float32 mono) ----------
+(async () => {
+  const q = new URLSearchParams(location.search).get("teste"); if (!q) return;
+  const buf = await (await fetch(q)).arrayBuffer(), dv = new DataView(buf);
+  const r = dv.getInt32(0, true), xs = new Float32Array(buf.slice(4));
+  const fade = new URLSearchParams(location.search).has("fade");
+  const F = new Flux(r), T = new Tracker(F.Hop), E = new Feel(F.Hop);
+  let lu = 0, lo = 0, bc = 0, lbs = -10; const rows = [];
+  for (let i = 0; i < xs.length; i++) {
+    const t = i / r, g = !fade ? 1 : t < 10 ? Math.pow(10, -14 / 20) : t < 20 ? Math.pow(10, -6 / 20) : 1;
+    const x = Math.fround(xs[i] * g);
+    if (F.push(x)) { T.add(F.value, t - 1024 / r); E.add(F.Lo, F.Mid, F.Hi, F.value); }
+    if (t - lu >= 0.25) { lu = t; T.update(); }
+    if (t - lo >= 0.06) { lo = t; const locked = T.Locked && T.Period > 0; let ph = 0;
+      if (locked) { const p = T.Period, k = Math.floor((t - T.NextBeat) / p), bs = T.NextBeat + k * p; ph = (t - bs) / p; if (bs - lbs > p * 0.5) { bc++; lbs = bs; } }
+      const c = E.color(locked, ph, bc, T.Period); rows.push([t, E.Section, c.v, Math.max(c[0], c[1], c[2]) / 2.55]); }
+  }
+  let out = "";
+  for (let a = 0; a < xs.length / r; a += 2.5) {
+    const rr = rows.filter(z => z[0] >= a && z[0] < a + 2.5); if (!rr.length) continue;
+    const avg = j => rr.reduce((s, z) => s + z[j], 0) / rr.length;
+    out += `${a.toFixed(1)}-${(a + 2.5).toFixed(1)}s parte ${avg(1).toFixed(2)} brilho ${avg(2).toFixed(2)} LED ${avg(3).toFixed(0)}%\n`;
+  }
+  out += `BPM ${(60 / T.Period).toFixed(1)}  drops ${E.Drops}\n`;
+  $("out").textContent = out; window.testeResultado = out;
+})();
+</script>
+</body>
+</html>
