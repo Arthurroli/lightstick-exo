@@ -26,14 +26,24 @@
   #msg.err { background: #450a0a; color: #fecaca; }
   details { margin-top: 22px; color: #bbb; font-size: .92rem; line-height: 1.45; }
   pre { white-space: pre-wrap; font-size: .75rem; }
+  h2 { font-size: 1rem; margin: 20px 0 6px; color: #ddd; }
+  #fxs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #fxs button { margin: 0; padding: 12px 8px; font-size: .98rem; font-weight: 500; background: #27272a; border: 2px solid transparent; }
+  #fxs button.on { background: #4c1d95; border-color: #a78bfa; font-weight: 700; }
+  #fxs button.wide { grid-column: 1 / -1; }
+  #fxDesc { margin: 8px 0 14px; color: #aaa; font-size: .9rem; min-height: 2.6em; }
 </style>
 </head>
 <body>
 <main>
   <h1>Lightstick do EXO no ritmo</h1>
-  <p class="sub">Efeito 08: brilho e cor acompanham a música (verso, refrão, batidas e drops).</p>
+  <p class="sub">A luz pisca no ritmo da música que o microfone escuta.</p>
 
   <div id="orb"></div>
+
+  <h2>Efeito</h2>
+  <div id="fxs"></div>
+  <p id="fxDesc"></p>
 
   <button id="bConn">1. Conectar o lightstick</button>
   <button id="bMic" class="sec">2. Ligar o microfone</button>
@@ -245,6 +255,38 @@ function hsv(h, s, v) {
   return [Math.floor(r * 255 * v + 0.5), Math.floor(g * 255 * v + 0.5), Math.floor(b * 255 * v + 0.5)];
 }
 
+// efeitos 01-07 (iguais a funcao Effect do MusicFx.cs): beat = numero da batida, ph = 0..1 dentro da batida
+const PAL = [[255, 0, 0], [255, 0, 140], [170, 0, 255], [0, 60, 255], [0, 220, 255], [255, 255, 255], [255, 150, 0], [0, 255, 90]];
+const scale = (c, k) => [Math.trunc(c[0] * k), Math.trunc(c[1] * k), Math.trunc(c[2] * k)];
+function hsvFx(h, v) {
+  h = ((h % 1) + 1) % 1 * 6; const i = Math.trunc(h), f = h - i, q = 1 - f; let r, g, b;
+  switch (i) { case 0: r = 1; g = f; b = 0; break; case 1: r = q; g = 1; b = 0; break; case 2: r = 0; g = 1; b = f; break;
+    case 3: r = 0; g = q; b = 1; break; case 4: r = f; g = 0; b = 1; break; default: r = 1; g = 0; b = q; }
+  return [Math.trunc(r * 255 * v), Math.trunc(g * 255 * v), Math.trunc(b * 255 * v)];
+}
+function effect(e, beat, ph, level) {
+  const pal = n => PAL[Math.floor(beat / n) % PAL.length];
+  switch (e) {
+    case 1: { const c = pal(2); return ph < 0.4 ? c : scale(c, 0.25); }
+    case 2: { const v = 0.45 + 0.55 * Math.pow(1 - ph, 2); return hsvFx((beat % 8 + ph) / 8.0, v); }
+    case 3: { if (ph >= 0.3) return [0, 0, 0]; return beat % 4 === 0 ? pal(4) : [255, 255, 255]; }
+    case 4: { const x = ((beat % 2) + ph) / 2.0; const v = 0.06 + 0.94 * Math.pow(Math.cos(Math.PI * x), 2); return scale(pal(4), v); }
+    case 5: { const c = beat % 2 === 0 ? [255, 0, 140] : [0, 60, 255]; return ph < 0.5 ? c : scale(c, 0.5); }
+    case 6: { let v = Math.min(1, 0.15 + 0.85 * level); if (ph < 0.2) v = 1; return scale(pal(4), v); }
+    case 7: { const h = (beat % 8) / 8.0; return hsvFx(h + 0.12 * ph, 1 - 0.7 * ph); }
+  }
+  return [255, 255, 255];
+}
+const FX = [null,
+  ["01 Flash", "Flash forte na batida e apaga suave. Muda de cor a cada 2 batidas."],
+  ["02 Arco-íris", "Arco-íris girando no ritmo (uma volta a cada 8 batidas)."],
+  ["03 Estrobo", "Estrobo branco na batida, colorido a cada 4 batidas."],
+  ["04 Respiração", "Acende e apaga suave, a cada 2 batidas."],
+  ["05 Rosa/azul", "Alterna rosa e azul a cada batida."],
+  ["06 Energia", "Brilho segue o volume da música, com flash na batida."],
+  ["07 Cometa", "Cor forte na batida que vai mudando de tom até a próxima."],
+  ["08 Acompanha a música", "Brilho e cor seguem grave, médio e agudo, verso e refrão, ataques e drops. Reage ao som antes de achar o ritmo."]];
+
 // ======================= estado ao vivo =======================
 const CHAR_UUID = "8ec91002-f315-4f60-9fb8-838830daea50";
 const SERVICE_GUESSES = ["8ec91001-f315-4f60-9fb8-838830daea50", "8ec91000-f315-4f60-9fb8-838830daea50",
@@ -255,7 +297,7 @@ let ch = null, dev = null, rtt = 0.05, sends = 0;
 let fl = null, trk = null, feel = null, rate = 48000;
 let loud = 0, silent = true, lastPacket = 0, lastUpd = 0, micLvl = 0;
 let extra = 0.06, gate = 0.0015, beatCount = 0, lastBeatStart = -10;
-let current = [0, 0, 0];
+let fast = 0, peak = 1e-4, level = 0, fx = 8;
 const DETECT_LAG = 0.026;
 
 function msg(t, err) { const m = $("msg"); m.innerHTML = t; m.className = err ? "err" : ""; }
@@ -270,6 +312,18 @@ function readSliders() {
 try { if (localStorage.getItem("lsGate") !== null) $("gate").value = localStorage.getItem("lsGate"); if (localStorage.getItem("lsLag") !== null) $("lag").value = localStorage.getItem("lsLag"); } catch (e) {}
 $("gate").oninput = readSliders; $("lag").oninput = readSliders; readSliders();
 
+// seletor de efeito (vale na hora, fica salvo)
+function setFx(n) {
+  fx = n;
+  for (const b of $("fxs").children) b.className = (+b.dataset.fx === n ? "on" : "") + (+b.dataset.fx === 8 ? " wide" : "");
+  $("fxDesc").textContent = FX[n][1] + (n !== 8 ? " Precisa achar o ritmo: até lá a luz fica cinza." : "");
+  try { localStorage.setItem("lsFx", String(n)); } catch (e) {}
+}
+for (const n of [8, 1, 2, 3, 4, 5, 6, 7]) {   // 08 (padrao) em cima, largura toda
+  const b = document.createElement("button"); b.textContent = FX[n][0]; b.dataset.fx = n; b.onclick = () => setFx(n); $("fxs").appendChild(b);
+}
+{ let s = 8; try { const v = parseInt(localStorage.getItem("lsFx"), 10); if (v >= 1 && v <= 8) s = v; } catch (e) {} setFx(s); }
+
 // cor desejada agora (para o instante em que o comando chega no lightstick)
 function wantedColor() {
   if (!feel) return [0, 0, 0];
@@ -279,19 +333,21 @@ function wantedColor() {
     const t = now() + rtt / 2 + DETECT_LAG + extra, k = Math.floor((t - trk.NextBeat) / p), bs = trk.NextBeat + k * p; ph = (t - bs) / p;
     if (bs - lastBeatStart > p * 0.5) { beatCount++; lastBeatStart = bs; }
   }
-  return feel.color(locked, ph, beatCount, p);
+  if (fx === 8) return feel.color(locked, ph, beatCount, p);
+  if (!locked) return [40, 40, 40];   // 01-07 precisam do ritmo: cinza enquanto procura
+  return effect(fx, beatCount, ph, level);
 }
 
 async function senderLoop() {
-  let last = [-1, -1, -1];
+  let last = [-1, -1, -1], lastFx = -1;
   while (ch) {
-    const c = wantedColor();
+    const e = fx, c = wantedColor();
     const diff = Math.abs(c[0] - last[0]) + Math.abs(c[1] - last[1]) + Math.abs(c[2] - last[2]);
-    if (diff > 5) {
+    if (diff > (e === 8 ? 5 : 12) || e !== lastFx) {
       const t0 = now();
       try {
         await ch.writeValueWithResponse(new Uint8Array([1, 0, 0, c[0], c[1], c[2], 0, 0]));
-        rtt = rtt * 0.9 + (now() - t0) * 0.1; sends++; last = c;
+        rtt = rtt * 0.9 + (now() - t0) * 0.1; sends++; last = c; lastFx = e;
       } catch (e) { if (!dev || !dev.gatt.connected) break; await sleep(200); }
     } else await sleep(4);
   }
@@ -353,8 +409,11 @@ function feedSamples(xs, arrive) {
   for (let i = 0; i < n; i++) {
     const x = xs[i];
     loud = loud * 0.99995 + x * x * 0.00005;
+    fast = fast * 0.9995 + x * x * 0.0005;
     if (fl.push(x)) { trk.add(fl.value, arrive - (n - i) / rate - 1024 / rate); feel.add(fl.Lo, fl.Mid, fl.Hi, fl.value); }
   }
+  const rf = Math.sqrt(fast); peak = Math.max(rf, peak * 0.99997);
+  level = peak > 0 ? Math.pow(rf / peak, 1.5) : 0;   // usado pelo efeito 06
 }
 
 let wakeLock = null;
