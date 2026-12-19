@@ -32,6 +32,18 @@
   #fxs button.on { background: #4c1d95; border-color: #a78bfa; font-weight: 700; }
   #fxs button.wide { grid-column: 1 / -1; }
   #fxDesc { margin: 8px 0 14px; color: #aaa; font-size: .9rem; min-height: 2.6em; }
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin: 6px 0; }
+  .seg button { margin: 0; padding: 11px 6px; font-size: .95rem; font-weight: 500; background: #27272a; border: 2px solid transparent; }
+  .seg button.on { background: #4c1d95; border-color: #a78bfa; font-weight: 700; }
+  #sw { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 10px 0 4px; }
+  #sw button, #sw label { margin: 0; padding: 0; height: 44px; border-radius: 12px; border: 3px solid #333; }
+  #sw button.on, #sw label.on { border-color: #fff; box-shadow: 0 0 0 2px #a78bfa; }
+  #sw label { position: relative; display: flex; align-items: center; justify-content: center; font-size: .8rem; font-weight: 600; color: #fff; text-shadow: 0 0 3px #000;
+    background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); overflow: hidden; }
+  #sw input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; padding: 0; margin: 0; }
+  .hint { margin: 6px 0 14px; color: #aaa; font-size: .9rem; }
+  #manBox label { margin-top: 8px; }
+  #bTap { margin: 10px 0 6px; background: #0e7490; touch-action: manipulation; }
 </style>
 </head>
 <body>
@@ -44,6 +56,23 @@
   <h2>Efeito</h2>
   <div id="fxs"></div>
   <p id="fxDesc"></p>
+
+  <h2>Cor</h2>
+  <div class="seg" id="cMode"><button data-m="orig">Cores do efeito</button><button data-m="minha">Minha cor</button></div>
+  <div id="sw"></div>
+  <p class="hint" id="cDesc"></p>
+
+  <h2>Ritmo</h2>
+  <div class="seg" id="rMode"><button data-m="auto">Automático (microfone)</button><button data-m="man">Manual</button></div>
+  <div id="manBox">
+    <label>Batidas por minuto: <b id="vBpm"></b>
+      <input id="bpm" type="range" min="40" max="240" value="120" step="1">
+    </label>
+    <button id="bTap">Toque aqui no ritmo da música</button>
+  </div>
+  <p class="hint" id="rDesc"></p>
+  <div class="seg" id="vel"><button data-v="0.5">Metade</button><button data-v="1">Normal</button><button data-v="2">Dobro</button></div>
+  <p class="hint">Velocidade das piscadas em relação à batida.</p>
 
   <button id="bConn">1. Conectar o lightstick</button>
   <button id="bMic" class="sec">2. Ligar o microfone</button>
@@ -277,7 +306,7 @@ function effect(e, beat, ph, level) {
   }
   return [255, 255, 255];
 }
-const FX = [null,
+const FX = [["Cor fixa", "A luz fica parada na cor escolhida em \"Cor\" (não precisa de microfone)."],
   ["01 Flash", "Flash forte na batida e apaga suave. Muda de cor a cada 2 batidas."],
   ["02 Arco-íris", "Arco-íris girando no ritmo (uma volta a cada 8 batidas)."],
   ["03 Estrobo", "Estrobo branco na batida, colorido a cada 4 batidas."],
@@ -298,6 +327,7 @@ let fl = null, trk = null, feel = null, rate = 48000;
 let loud = 0, silent = true, lastPacket = 0, lastUpd = 0, micLvl = 0;
 let extra = 0.06, gate = 0.0015, beatCount = 0, lastBeatStart = -10;
 let fast = 0, peak = 1e-4, level = 0, fx = 8;
+let colMode = "orig", userCol = [170, 0, 255], rhythm = "auto", manBpm = 120, manT0 = 0, speed = 1, dirty = true, taps = [];
 const DETECT_LAG = 0.026;
 
 function msg(t, err) { const m = $("msg"); m.innerHTML = t; m.className = err ? "err" : ""; }
@@ -316,26 +346,91 @@ $("gate").oninput = readSliders; $("lag").oninput = readSliders; readSliders();
 function setFx(n) {
   fx = n;
   for (const b of $("fxs").children) b.className = (+b.dataset.fx === n ? "on" : "") + (+b.dataset.fx === 8 ? " wide" : "");
-  $("fxDesc").textContent = FX[n][1] + (n !== 8 ? " Precisa achar o ritmo: até lá a luz fica cinza." : "");
+  dirty = true; updateDesc();
   try { localStorage.setItem("lsFx", String(n)); } catch (e) {}
 }
-for (const n of [8, 1, 2, 3, 4, 5, 6, 7]) {   // 08 (padrao) em cima, largura toda
+function updateDesc() {
+  const man = rhythm === "man";
+  $("fxDesc").textContent = FX[fx][1] + (fx >= 1 && fx <= 7 ? (man ? " Segue o ritmo manual." : " Precisa achar o ritmo: até lá a luz fica cinza.")
+    : fx === 8 && man ? " Precisa do microfone; a batida vem do ritmo manual." : "");
+  $("cDesc").textContent = fx === 0 ? "A luz fica parada nesta cor." : colMode === "minha" ? "O efeito pisca na cor escolhida." : "O efeito usa as cores dele. Toque numa cor para usar a sua.";
+  $("rDesc").textContent = man ? "A luz segue as batidas por minuto daqui, mesmo sem microfone. Toque o botão acima umas 4 vezes junto com a batida."
+    : "O microfone escuta a música e acha o ritmo sozinho.";
+  $("manBox").style.display = man ? "" : "none";
+}
+for (const n of [8, 1, 2, 3, 4, 5, 6, 7, 0]) {   // 08 (padrao) em cima, largura toda
   const b = document.createElement("button"); b.textContent = FX[n][0]; b.dataset.fx = n; b.onclick = () => setFx(n); $("fxs").appendChild(b);
 }
-{ let s = 8; try { const v = parseInt(localStorage.getItem("lsFx"), 10); if (v >= 1 && v <= 8) s = v; } catch (e) {} setFx(s); }
+{ let s = 8; try { const v = parseInt(localStorage.getItem("lsFx"), 10); if (v >= 0 && v <= 8) s = v; } catch (e) {} setFx(s); }
+
+// cor (vale na hora, fica salva)
+const SW = [[255, 0, 0], [255, 0, 140], [170, 0, 255], [0, 60, 255], [0, 220, 255], [0, 255, 90], [255, 200, 0], [255, 100, 0], [255, 255, 255]];
+const hex = c => "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
+const unhex = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
+function save(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+function setColMode(m) { colMode = m; for (const b of $("cMode").children) b.className = b.dataset.m === m ? "on" : ""; dirty = true; updateDesc(); save("lsCorModo", m); }
+function setUserCol(c, fromPicker) {
+  userCol = c; const h = hex(c); let hit = false;
+  for (const b of $("sw").children) if (b.dataset.c) { const on = b.dataset.c === h; b.className = on ? "on" : ""; hit = hit || on; }
+  $("swOther").className = hit ? "" : "on"; if (!fromPicker) $("cPick").value = h;
+  dirty = true; save("lsCor", h);
+}
+for (const c of SW) {
+  const b = document.createElement("button"); b.dataset.c = hex(c); b.style.background = hex(c); b.setAttribute("aria-label", "cor " + hex(c));
+  b.onclick = () => { setUserCol(c); if (fx !== 0) setColMode("minha"); }; $("sw").appendChild(b);
+}
+{ const l = document.createElement("label"); l.id = "swOther"; l.innerHTML = 'Outra<input id="cPick" type="color">'; $("sw").appendChild(l);
+  $("cPick").oninput = () => { setUserCol(unhex($("cPick").value), true); if (fx !== 0 && colMode !== "minha") setColMode("minha"); }; }
+for (const b of $("cMode").children) b.onclick = () => setColMode(b.dataset.m);
+try { const h = localStorage.getItem("lsCor"); if (h && /^#[0-9a-f]{6}$/i.test(h)) userCol = unhex(h.toLowerCase()); } catch (e) {}
+setUserCol(userCol);
+{ let m = "orig"; try { if (localStorage.getItem("lsCorModo") === "minha") m = "minha"; } catch (e) {} setColMode(m); }
+// "minha cor": mesmo brilho do efeito, na cor escolhida
+function tint(c) { const k = Math.max(c[0], c[1], c[2]) / 255; return [Math.round(userCol[0] * k), Math.round(userCol[1] * k), Math.round(userCol[2] * k)]; }
+
+// ritmo (automatico pelo microfone ou manual) e velocidade (vale na hora, fica salvo)
+function setRhythm(m) { rhythm = m; for (const b of $("rMode").children) b.className = b.dataset.m === m ? "on" : ""; if (m === "man" && !manT0) manT0 = now(); dirty = true; updateDesc(); save("lsRitmo", m); }
+function setBpm(v, fromSlider) { manBpm = Math.max(40, Math.min(240, v)); if (!fromSlider) $("bpm").value = Math.round(manBpm); $("vBpm").textContent = Math.round(manBpm); save("lsBpm", String(Math.round(manBpm))); }
+function setSpeed(v) { speed = v; for (const b of $("vel").children) b.className = +b.dataset.v === v ? "on" : ""; dirty = true; save("lsVel", String(v)); }
+for (const b of $("rMode").children) b.onclick = () => setRhythm(b.dataset.m);
+for (const b of $("vel").children) b.onclick = () => setSpeed(+b.dataset.v);
+$("bpm").oninput = () => setBpm(+$("bpm").value, true);
+$("bTap").onpointerdown = ev => {   // "toque no ritmo": cada toque e uma batida
+  ev.preventDefault(); const t = now();
+  if (taps.length && t - taps[taps.length - 1] > 2) taps = [];
+  taps.push(t); if (taps.length > 8) taps.shift();
+  if (taps.length >= 2) setBpm(60 * (taps.length - 1) / (t - taps[0]));
+  manT0 = t; if (rhythm !== "man") setRhythm("man");
+  $("bTap").textContent = taps.length >= 2 ? `Toque no ritmo · ${Math.round(manBpm)} BPM (${taps.length} toques)` : "Continue tocando junto com a batida...";
+};
+{ let b = 120, v = 1, m = "auto";
+  try { const x = parseInt(localStorage.getItem("lsBpm"), 10); if (x >= 40 && x <= 240) b = x;
+    const y = parseFloat(localStorage.getItem("lsVel")); if (y === 0.5 || y === 2) v = y;
+    if (localStorage.getItem("lsRitmo") === "man") m = "man"; } catch (e) {}
+  setBpm(b); setSpeed(v); setRhythm(m); }
 
 // cor desejada agora (para o instante em que o comando chega no lightstick)
 function wantedColor() {
-  if (!feel) return [0, 0, 0];
-  if (silent) return [8, 8, 8];
-  const p = trk.Period, locked = trk.Locked && p > 0; let ph = 0;
+  if (fx === 0) return userCol.slice();   // cor fixa
+  const man = rhythm === "man";
+  if (!man || fx === 8) {   // automatico, e o 08 (que sempre precisa do microfone)
+    if (!feel) return [0, 0, 0];
+    if (silent) return [8, 8, 8];
+  }
+  let p, nb, locked;
+  if (man) { p = 60 / manBpm; nb = manT0; locked = true; }
+  else { p = trk.Period; nb = trk.NextBeat; locked = trk.Locked && p > 0; }
+  p /= speed;   // metade / normal / dobro
+  let ph = 0;
   if (locked) {
-    const t = now() + rtt / 2 + DETECT_LAG + extra, k = Math.floor((t - trk.NextBeat) / p), bs = trk.NextBeat + k * p; ph = (t - bs) / p;
+    const t = now() + rtt / 2 + (man ? extra - 0.06 : DETECT_LAG + extra), k = Math.floor((t - nb) / p), bs = nb + k * p; ph = (t - bs) / p;
     if (bs - lastBeatStart > p * 0.5) { beatCount++; lastBeatStart = bs; }
   }
-  if (fx === 8) return feel.color(locked, ph, beatCount, p);
-  if (!locked) return [40, 40, 40];   // 01-07 precisam do ritmo: cinza enquanto procura
-  return effect(fx, beatCount, ph, level);
+  let c;
+  if (fx === 8) c = feel.color(locked, ph, beatCount, p);
+  else if (!locked) return [40, 40, 40];   // 01-07 precisam do ritmo: cinza enquanto procura
+  else c = effect(fx, beatCount, ph, level);
+  return colMode === "minha" ? tint(c) : c;
 }
 
 async function senderLoop() {
@@ -343,8 +438,8 @@ async function senderLoop() {
   while (ch) {
     const e = fx, c = wantedColor();
     const diff = Math.abs(c[0] - last[0]) + Math.abs(c[1] - last[1]) + Math.abs(c[2] - last[2]);
-    if (diff > (e === 8 ? 5 : 12) || e !== lastFx) {
-      const t0 = now();
+    if (diff > (e === 8 ? 5 : 12) || e !== lastFx || dirty) {
+      const t0 = now(); dirty = false;
       try {
         await ch.writeValueWithResponse(new Uint8Array([1, 0, 0, c[0], c[1], c[2], 0, 0]));
         rtt = rtt * 0.9 + (now() - t0) * 0.1; sends++; last = c; lastFx = e;
@@ -363,7 +458,9 @@ function drawLoop() {
 requestAnimationFrame(drawLoop);
 
 setInterval(() => {
-  $("sBpm").textContent = trk && trk.Period > 0 ? (60 / trk.Period).toFixed(0) + " BPM " + (trk.Locked ? "(no ritmo)" : "(procurando)") : (feel ? "procurando..." : "-");
+  const vtxt = speed === 1 ? "" : speed < 1 ? " · metade" : " · dobro";
+  $("sBpm").textContent = rhythm === "man" ? Math.round(manBpm) + " BPM (manual)" + vtxt
+    : trk && trk.Period > 0 ? (60 / trk.Period).toFixed(0) + " BPM " + (trk.Locked ? "(no ritmo)" : "(procurando)") + vtxt : (feel ? "procurando..." : "-");
   $("sSec").textContent = !feel ? "-" : silent ? "silêncio" : Math.round(feel.Section * 100) + "% " + (feel.Section < 0.45 ? "(calma)" : feel.Section > 0.7 ? "(forte)" : "");
   $("sDrops").textContent = feel ? feel.Drops : 0;
   $("sRate").textContent = ch ? sends + "/s · " + Math.round(rtt * 1000) + " ms" : "-";
